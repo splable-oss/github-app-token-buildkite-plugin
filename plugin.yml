@@ -1,0 +1,33 @@
+name: GitHub App Token
+description: Mints a short-lived GitHub App installation token for a step, from an AWS Lambda function the agent is allowed to invoke.
+author: https://github.com/splable-oss
+requirements:
+  - aws
+  - jq
+configuration:
+  additionalProperties: false
+  required:
+    - permissions
+  properties:
+    permissions:
+      type: object
+      minProperties: 1
+      description: >-
+        What the token may do, as GitHub permission names to levels, such as
+        {contents: read}. Required rather than defaulted: the convenient
+        default would be the widest scope the function mints, which is the
+        wrong way round for a credential.
+      additionalProperties:
+        type: string
+    function:
+      type: string
+      description: >-
+        The minting function's name or ARN. Defaults to the agent's
+        github-token-function tag, which reaches the job as
+        BUILDKITE_AGENT_META_DATA_GITHUB_TOKEN_FUNCTION.
+    variable:
+      type: string
+      default: GITHUB_TOKEN
+      description: >-
+        Where to export the token. A name ending in _TOKEN is redacted from
+        build logs by the agent's default redacted-vars.
