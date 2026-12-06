@@ -1,0 +1,21 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: bats
+        run: docker run --rm -v "$PWD:/plugin:ro" buildkite/plugin-tester:v5.0.0
+      - name: plugin-linter
+        run: docker run --rm -v "$PWD:/plugin:ro" buildkite/plugin-linter:v3.2.0 --id splable-oss/github-app-token
+      - name: shellcheck
+        run: docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:stable -x hooks/environment

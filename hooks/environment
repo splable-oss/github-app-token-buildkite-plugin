@@ -1,0 +1,73 @@
+#!/bin/bash
+#
+# Mint a GitHub App installation token for this step, from an AWS Lambda
+# function, and export it.
+#
+# Runs on the agent, where its AWS credentials are: the step's container needs
+# no AWS SDK and holds no key. An environment hook rather than pre-command, so
+# the token exists before any other plugin's pre-command hook runs - an image
+# build that needs it, for one - whatever order the plugins are declared in.
+
+set -euo pipefail
+
+# What this step asked for, as permission:level pairs.
+#
+# Buildkite flattens an object option into one variable per key, so
+# `permissions: {contents: read}` arrives as
+# BUILDKITE_PLUGIN_GITHUB_APP_TOKEN_PERMISSIONS_CONTENTS=read. Collect them
+# back into an object. Lowercased and nothing else: GitHub's permission names
+# are snake_case - pull_requests - so an underscore in the variable is one in
+# the name.
+payload=$(
+    env | sed -n 's/^BUILDKITE_PLUGIN_GITHUB_APP_TOKEN_PERMISSIONS_\([A-Z0-9_]*\)=\(.*\)$/\1 \2/p' |
+        tr '[:upper:]' '[:lower:]' |
+        jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add // {} | {permissions: .}'
+)
+
+if [ "$(jq -r '.permissions | length' <<<"$payload")" = "0" ]; then
+    echo "github-app-token: no permissions requested - a step states what it needs, as permissions: {contents: read}" >&2
+    exit 1
+fi
+
+# Which function to invoke: the step's, or the agent's tag. Configuration
+# rather than authorisation - IAM decides which functions an agent may invoke,
+# so a step naming another gains nothing it is not granted.
+function_name="${BUILDKITE_PLUGIN_GITHUB_APP_TOKEN_FUNCTION:-${BUILDKITE_AGENT_META_DATA_GITHUB_TOKEN_FUNCTION:-}}"
+if [ -z "$function_name" ]; then
+    echo "github-app-token: no function to invoke - set the plugin's function option, or tag the agent github-token-function=<name>" >&2
+    exit 1
+fi
+
+variable="${BUILDKITE_PLUGIN_GITHUB_APP_TOKEN_VARIABLE:-GITHUB_TOKEN}"
+
+response=$(mktemp)
+trap 'rm -f "$response"' EXIT
+
+# The token never reaches the command line or the log: it comes back in a
+# file this deletes.
+if ! result=$(aws lambda invoke \
+    --function-name "$function_name" \
+    --cli-binary-format raw-in-base64-out \
+    --payload "$payload" \
+    "$response" 2>&1); then
+    echo "github-app-token: could not invoke ${function_name}: ${result}" >&2
+    echo "The agent's AWS credentials may not be allowed lambda:InvokeFunction on it." >&2
+    exit 1
+fi
+
+# invoke exits 0 when the function itself raised, so the response is what
+# says whether this worked. Unchecked, a failure would arrive as an empty
+# variable and surface later as something else.
+if [ -n "$(jq -r '.FunctionError // empty' <<<"$result")" ]; then
+    echo "github-app-token: ${function_name} failed: $(jq -r '.errorMessage // .' "$response")" >&2
+    exit 1
+fi
+
+if [ "$(jq -r 'has("token")' "$response")" != "true" ]; then
+    echo "github-app-token: ${function_name} refused: $(jq -r '.error // "no token and no reason"' "$response")" >&2
+    exit 1
+fi
+
+export "${variable}=$(jq -r .token "$response")"
+
+echo "github-app-token: minted $(jq -r '.permissions | to_entries | map("\(.key):\(.value)") | join(", ")' <<<"$payload") from ${function_name##*:}, expiring $(jq -r '.expires_at // "in an hour"' "$response")"
